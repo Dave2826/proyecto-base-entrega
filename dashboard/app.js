@@ -68,7 +68,7 @@ const CREATE_TRANSACTION = `
   }
 `;
 
-async function graphql(query, variables = {}) {
+async function graphql(query, variables = {}, signal = undefined) {
   const response = await fetch("/graphql", {
     method: "POST",
     headers: {
@@ -76,6 +76,7 @@ async function graphql(query, variables = {}) {
       Authorization: `Bearer ${elements.token.value}`,
     },
     body: JSON.stringify({ query, variables }),
+    signal,
   });
   const payload = await response.json();
   if (!response.ok || payload.errors) {
@@ -118,6 +119,8 @@ async function loadAccounts() {
   }
 }
 
+let currentController = null;
+
 async function loadSeries() {
   if (!elements.account.value) return;
   const requestedAccount = elements.account.value;
@@ -125,22 +128,36 @@ async function loadSeries() {
   const requestedTo = elements.toDate.value;
   const delayMs = Number(elements.delay.value);
 
+  // Cancela la solicitud anterior: solo la más reciente puede pintar datos.
+  if (currentController) {
+    currentController.abort();
+  }
+  const controller = new AbortController();
+  currentController = controller;
+  const isCurrent = () =>
+    currentController === controller && !controller.signal.aborted;
+
   setStatus(`Consultando ${requestedFrom} a ${requestedTo}…`);
   try {
-    const data = await graphql(SERIES_QUERY, {
-      accountId: requestedAccount,
-      fromDate: requestedFrom,
-      toDate: requestedTo,
-      delayMs,
-    });
+    const data = await graphql(
+      SERIES_QUERY,
+      {
+        accountId: requestedAccount,
+        fromDate: requestedFrom,
+        toDate: requestedTo,
+        delayMs,
+      },
+      controller.signal,
+    );
 
-    // TODO EXAMEN 4 — RESPUESTAS FUERA DE ORDEN
-    // Si una petición lenta termina después que otra más reciente, este código
-    // pinta datos obsoletos. Implementa una estrategia y explica en README.md
-    // por qué elegiste AbortController, un número de secuencia u otra opción.
+    if (!isCurrent()) return;
+
     renderSeries(data.accountFinancialSeries);
     setStatus(`Actualizado: ${data.accountFinancialSeries.accountName}.`);
   } catch (error) {
+    // Una solicitud antigua o cancelada nunca toca la interfaz actual.
+    if (!isCurrent()) return;
+    if (error.name === "AbortError") return;
     setStatus(error.message, true);
     clearDashboard();
   }
